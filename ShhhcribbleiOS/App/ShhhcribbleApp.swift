@@ -22,6 +22,7 @@ struct ShhhcribbleApp: App {
         ReminderScheduler.shared.configure()
         _ = TaskList.shared
         SyncService.shared.start()
+        RecorderInbox.shared.start()
         StopRecordingIntent.performer = {
             await TranscriptionService.shared.stopRecording()
         }
@@ -88,6 +89,7 @@ struct ShhhcribbleApp: App {
                         // stay open for weeks.
                         _ = SharedLibrary.store.purgeTrash()
                         SyncService.shared.appBecameActive()
+                        RecorderInbox.shared.appBecameActive()
                     } else {
                         SyncService.shared.appLeftForeground()
                     }

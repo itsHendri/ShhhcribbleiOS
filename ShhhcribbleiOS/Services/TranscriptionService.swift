@@ -414,6 +414,26 @@ actor TranscriptionService {
         }
     }
 
+    /// A file from the pocket recorder: the raw words and the length. The
+    /// core's `RecorderReceiver` saves the note; this only listens. Always
+    /// Parakeet TDT v3, like an imported file. Refused while a recording or
+    /// another file is in progress, so the receiver tries it again on its
+    /// next look (it only clears the mailbox after a save).
+    func transcribeForRecorder(_ url: URL) async throws -> (raw: String, duration: Double) {
+        guard !recording, !fileBusy else { throw RecorderBusy() }
+        fileBusy = true
+        defer { fileBusy = false }
+        let duration: Double = (try? AVAudioFile(forReading: url)).map {
+            Double($0.length) / $0.processingFormat.sampleRate
+        } ?? 0
+        let raw = try await transcribeFile(at: url)
+        return (raw, duration)
+    }
+
+    struct RecorderBusy: LocalizedError {
+        var errorDescription: String? { "Shhhcribble was busy recording; it will try again." }
+    }
+
     /// Turns an audio file into a note. `id` becomes the note's id; saving
     /// is insert-if-absent, so importing the same recording twice (two
     /// receivers fetching one recorder file) leaves one note. Returns true

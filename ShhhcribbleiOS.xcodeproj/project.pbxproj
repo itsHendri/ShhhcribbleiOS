@@ -10,9 +10,11 @@
 		05C4764EDF8D8245F48C899B /* StartRecordingIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6836E2B6F662F9DFBCBC4D3 /* StartRecordingIntent.swift */; };
 		0642854955935156E76FEFEC /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A66FFE6583F71BE22473665B /* ContentView.swift */; };
 		0DD1EB5203E3565C4328AA54 /* ShhhcribbleActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DD50CC8335662AB2606C4D2 /* ShhhcribbleActivityManager.swift */; };
+		14BCEF5573212B815B8CC9D8 /* RecorderInboxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36093A590F52863B8E128DCB /* RecorderInboxTests.swift */; };
 		1EF088A0916D97A4B07336D7 /* ShhhcribbleCore in Frameworks */ = {isa = PBXBuildFile; productRef = 78C98BEBA51F57D25E112651 /* ShhhcribbleCore */; };
 		239F705F50711D4DFD4AF893 /* String+Filters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DC7CD9084CEFD0BC71D09EF /* String+Filters.swift */; };
 		25F3B3ACE6D69DB37CDA755F /* CancelRecordingIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEDBF7C3A2E0ADE0D14B7EFE /* CancelRecordingIntent.swift */; };
+		2A653CD3C6EAC85C94157C5C /* RecorderInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76D4FF1822F80D7C7A929A7A /* RecorderInbox.swift */; };
 		2E64B379D208871C93E008E9 /* TextPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D99D9251ADAC9947CEE9B135 /* TextPipelineTests.swift */; };
 		3274E60B92976B14A622E23B /* String+Markdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A5CFFCA2877D0747EE8059C /* String+Markdown.swift */; };
 		32EF336E4F1238643CD62402 /* NotesListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0455E8A2F77821C2798406E2 /* NotesListView.swift */; };
@@ -137,6 +139,7 @@
 		25A18BFDC26CD1F473E1DBD8 /* ClipboardService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardService.swift; sourceTree = "<group>"; };
 		29A0848997C55077B0D411AC /* ReminderScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReminderScheduler.swift; sourceTree = "<group>"; };
 		3084FA0CA020E42C4A01DE8E /* SubstitutionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubstitutionsView.swift; sourceTree = "<group>"; };
+		36093A590F52863B8E128DCB /* RecorderInboxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecorderInboxTests.swift; sourceTree = "<group>"; };
 		3641C5BDC999F0CE55ED22CB /* TranscriptionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptionService.swift; sourceTree = "<group>"; };
 		3A5BFA296AA0DC29261CDAAE /* LibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryTests.swift; sourceTree = "<group>"; };
 		46298A8DEB58641B112F4AF6 /* RecordControlWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordControlWidget.swift; sourceTree = "<group>"; };
@@ -150,6 +153,7 @@
 		687417872E4192504E8FED30 /* AudioRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecorder.swift; sourceTree = "<group>"; };
 		6D583108174E01A3A8E7318A /* StopRecordingIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StopRecordingIntent.swift; sourceTree = "<group>"; };
 		74C376704B9CE0B3B66626C6 /* spoken-clip.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = "spoken-clip.wav"; sourceTree = "<group>"; };
+		76D4FF1822F80D7C7A929A7A /* RecorderInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecorderInbox.swift; sourceTree = "<group>"; };
 		7766BF4AAD7592808E3BDDEB /* Vocabulary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vocabulary.swift; sourceTree = "<group>"; };
 		7A58F8D479E8D0134E3BC0EC /* TextFinisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextFinisher.swift; sourceTree = "<group>"; };
 		7E35F65B3A78E3990E7794AE /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
@@ -375,6 +379,7 @@
 				BF5EFD8AD8054C11CF78538B /* CoreBackend.swift */,
 				603FEF3DE7E3E5ACF5FE1D5B /* Library.swift */,
 				525778296A3663BEE89A4D64 /* LibraryLocation.swift */,
+				76D4FF1822F80D7C7A929A7A /* RecorderInbox.swift */,
 				29A0848997C55077B0D411AC /* ReminderScheduler.swift */,
 				1DD50CC8335662AB2606C4D2 /* ShhhcribbleActivityManager.swift */,
 				C7F900040047335FB601FF83 /* SilenceGate.swift */,
@@ -394,6 +399,7 @@
 				0A2A8E7D2241A966A18CBDC0 /* CoreBackendTests.swift */,
 				D26455BBCF1C20CF583B6BD4 /* FileTranscriptionTests.swift */,
 				3A5BFA296AA0DC29261CDAAE /* LibraryTests.swift */,
+				36093A590F52863B8E128DCB /* RecorderInboxTests.swift */,
 				7F9811F707DC561D47A61325 /* SilenceGateTests.swift */,
 				5B74067F044B1E195E1EC17D /* TasksTests.swift */,
 				D99D9251ADAC9947CEE9B135 /* TextPipelineTests.swift */,
@@ -596,6 +602,7 @@
 				614D028097F097C7520A4A35 /* CoreBackendTests.swift in Sources */,
 				C958FCE66DBCF730C6AFAB1A /* FileTranscriptionTests.swift in Sources */,
 				449D3DECD0879BF20B1B95B4 /* LibraryTests.swift in Sources */,
+				14BCEF5573212B815B8CC9D8 /* RecorderInboxTests.swift in Sources */,
 				971A4D7A8EA9590A036D296B /* SilenceGateTests.swift in Sources */,
 				F43C44C71BC3E83F2B59343D /* TasksTests.swift in Sources */,
 				2E64B379D208871C93E008E9 /* TextPipelineTests.swift in Sources */,
@@ -645,6 +652,7 @@
 				32EF336E4F1238643CD62402 /* NotesListView.swift in Sources */,
 				8B2AB72AD46FC20682EE9EB3 /* OnboardingView.swift in Sources */,
 				FFFF9830BAA987C61055A50F /* RecentlyDeletedView.swift in Sources */,
+				2A653CD3C6EAC85C94157C5C /* RecorderInbox.swift in Sources */,
 				5C09F93FEB042D216EA310B5 /* RecordingView.swift in Sources */,
 				4050373D87196A7B164DCD59 /* ReminderScheduler.swift in Sources */,
 				39709EDB971E5B5F478230AA /* SettingsView.swift in Sources */,

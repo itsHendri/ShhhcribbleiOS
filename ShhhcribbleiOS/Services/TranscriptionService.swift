@@ -158,6 +158,14 @@ actor TranscriptionService {
     private static let tdtLiveInterval: TimeInterval = 0.7
     private var streamContinuation: AsyncStream<AVAudioPCMBuffer>.Continuation?
     private var lastPartial = ""
+    /// The format of the last buffer fed to the streaming engine, so Stop
+    /// can follow it with silence in the same format.
+    private var lastStreamFormat: AVAudioFormat?
+
+    /// Silence fed to the streaming engine after Stop. Without it the engine
+    /// drops a last word that ends right at the tap (tested 2026-12-07:
+    /// "Meeting, Anna tomorrow at three" came back without "three").
+    static let streamingTailSeconds: Double = 0.6
     private var tdtBuffers: [AVAudioPCMBuffer] = []
     /// Whether this recording held any sound worth transcribing.
     private var silenceGate = SilenceGate()
@@ -310,6 +318,11 @@ actor TranscriptionService {
         switch loadedMode {
         case .streaming:
             if let m = streamingManager {
+                // Let the engine hear the end of the last word.
+                if heard, let format = lastStreamFormat,
+                   let tail = Self.silence(seconds: Self.streamingTailSeconds, format: format) {
+                    _ = try? await m.process(audioBuffer: tail)
+                }
                 text = (try? await m.finish()) ?? ""
             }
             if text.isEmpty { text = lastPartial }
@@ -547,6 +560,7 @@ actor TranscriptionService {
         lastPartial = ""
         tdtBuffers.removeAll(keepingCapacity: true)
         silenceGate.reset()
+        lastStreamFormat = nil
         tdtLastLiveAt = nil
         recordingStartedAt = Date()
         currentTrigger = trigger
@@ -805,6 +819,21 @@ actor TranscriptionService {
 
     private func observeLevel(_ buffer: AVAudioPCMBuffer) {
         silenceGate.observe(buffer)
+        lastStreamFormat = buffer.format
+    }
+
+    /// A zeroed buffer of `seconds` in `format`.
+    static func silence(seconds: Double, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let frames = AVAudioFrameCount(seconds * format.sampleRate)
+        guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
+        buffer.frameLength = frames
+        // A new buffer's memory is not promised to be zero.
+        if let data = buffer.floatChannelData {
+            for ch in 0..<Int(format.channelCount) { memset(data[ch], 0, Int(frames) * MemoryLayout<Float>.size) }
+        } else if let data = buffer.int16ChannelData {
+            for ch in 0..<Int(format.channelCount) { memset(data[ch], 0, Int(frames) * MemoryLayout<Int16>.size) }
+        }
+        return buffer
     }
 
     private func appendTdtBuffer(_ buffer: AVAudioPCMBuffer) {

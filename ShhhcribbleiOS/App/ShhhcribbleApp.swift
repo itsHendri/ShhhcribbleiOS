@@ -83,6 +83,10 @@ struct ShhhcribbleApp: App {
                     // library while the app was away.
                     if phase == .active {
                         SharedLibrary.store.reloadIfChangedElsewhere()
+                        // Notes past their 30 days in Recently Deleted go
+                        // for good here too, not only at launch: the app can
+                        // stay open for weeks.
+                        _ = SharedLibrary.store.purgeTrash()
                         SyncService.shared.appBecameActive()
                     } else {
                         SyncService.shared.appLeftForeground()

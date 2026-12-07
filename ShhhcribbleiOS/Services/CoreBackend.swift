@@ -91,9 +91,9 @@ final class CoreBackend: LibraryBackend {
     }
 
     func trashed() -> [LibraryNote] {
-        // Tasks too: deleted ones, and done tasks retired after 30 days, wait
-        // here like notes and can be restored (as in the Mac's bin).
-        store.trashedNotes.map(Self.libraryNote)
+        // Notes only: a deleted task is gone once its Undo has passed, and a
+        // done task's safety net is Done (Hendri, 2026-12-07).
+        store.trashedNotes.filter { !$0.isTask }.map(Self.libraryNote)
     }
 
     func restore(id: UUID) {

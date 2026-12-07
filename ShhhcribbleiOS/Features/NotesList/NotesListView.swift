@@ -384,7 +384,7 @@ private struct RecentlyDeletedLink: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Recently Deleted, \(count) \(count == 1 ? "item" : "items")")
+        .accessibilityLabel("Recently Deleted, \(count) \(count == 1 ? "note" : "notes")")
 
         if inList {
             row

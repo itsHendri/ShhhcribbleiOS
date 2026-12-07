@@ -156,10 +156,26 @@ final class TaskList: ObservableObject {
         store.snoozeNote(id: id, until: date)
     }
 
-    /// To Recently Deleted, like a note. Its alert goes, since the bin is
-    /// not in `store.notes`.
+    /// How long a deleted task can still be taken back: the Undo line's six
+    /// seconds, and a moment more.
+    static let undoSeconds: Double = 7
+
+    /// Gone for good once the Undo line has passed (Hendri, 2026-12-07:
+    /// Recently Deleted is for notes, Done is the tasks' safety net). Until
+    /// then it waits in the bin, out of every list, so `restore` can take it
+    /// back; its alert goes at once.
     func delete(id: UUID) {
         store.trashNote(id: id)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.undoSeconds) { [weak self] in
+            self?.finishDelete(id: id)
+        }
+    }
+
+    /// Deletes for good a task that is still in the bin. A restored task is
+    /// left alone.
+    func finishDelete(id: UUID) {
+        guard store.trashedNotes.contains(where: { $0.id == id && $0.isTask }) else { return }
+        store.deleteNote(id: id)
     }
 
     /// Out of Recently Deleted again: the Undo after a delete.

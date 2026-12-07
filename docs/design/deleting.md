@@ -33,7 +33,7 @@ What they agree on: a single delete gets an Undo, not a question; deleting many 
 
 - 2026-12-07, Hendri: "my done section is just going to turn into 1,000 done items with no purpose." A done task stays in Done for 30 days, then moves to Recently Deleted (30 more days to restore), on both apps (core `retireDoneTasks`, Mac commit 3094ee6). Open tasks are never cleared. The phone's bin now lists tasks as well as notes, each labelled in words.
 
-- 2026-12-07, later the same day, Hendri changed it: "once a task gets removed from done, it shouldn't go to recently deleted ... Recently deleted is relevant to notes, done is relevant to tasks. Each have a 30-day safety net to recover." Done tasks are now deleted for good after 30 days (Mac commit fa8ce58). Open: where a task deleted by hand goes.
+- 2026-12-07, later the same day, Hendri changed it: "once a task gets removed from done, it shouldn't go to recently deleted ... Recently deleted is relevant to notes, done is relevant to tasks. Each have a 30-day safety net to recover." Done tasks are now deleted for good after 30 days (Mac commit fa8ce58). Then, for a task deleted by hand, Hendri: "Gone after Undo". The six-second Undo is its only safety net; Recently Deleted holds notes only, on both apps.
 
 ## Open
 - Nothing for now.

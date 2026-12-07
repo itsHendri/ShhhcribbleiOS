@@ -95,4 +95,20 @@ final class AlignmentTests: XCTestCase {
         XCTAssertFalse(store.notes.contains { $0.id == id })
         XCTAssertFalse(store.trashedNotes.contains { $0.id == id })
     }
+
+    func testADeletedTaskIsGoneAfterUndoAndNeverInTheBin() {
+        let store = TranscriptStore(path: ":memory:")
+        let list = TaskList(store: store)
+        let kept = list.add(text: "Peri peri")
+        let gone = list.add(text: "Sardines")
+        list.delete(id: kept)
+        list.delete(id: gone)
+        XCTAssertTrue(CoreBackend(store: store).trashed().isEmpty, "the bin is for notes")
+        list.restore(id: kept)          // Undo
+        list.finishDelete(id: kept)
+        list.finishDelete(id: gone)     // the Undo line has passed
+        XCTAssertTrue(store.notes.contains { $0.id == kept })
+        XCTAssertFalse(store.notes.contains { $0.id == gone })
+        XCTAssertFalse(store.trashedNotes.contains { $0.id == gone })
+    }
 }

@@ -91,7 +91,9 @@ final class CoreBackend: LibraryBackend {
     }
 
     func trashed() -> [LibraryNote] {
-        store.trashedNotes.filter { !$0.isTask }.map(Self.libraryNote)
+        // Tasks too: deleted ones, and done tasks retired after 30 days, wait
+        // here like notes and can be restored (as in the Mac's bin).
+        store.trashedNotes.map(Self.libraryNote)
     }
 
     func restore(id: UUID) {
@@ -141,6 +143,7 @@ final class CoreBackend: LibraryBackend {
         }
         note.summaryGeneratedAt = row.summaryGeneratedAt
         note.deletedAt = row.deletedAt
+        note.isTask = row.isTask
         switch row.origin {
         case .phone: note.source = .iPhone
         case .recorder: note.source = .recorder

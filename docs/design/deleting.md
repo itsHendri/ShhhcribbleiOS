@@ -31,6 +31,8 @@ What they agree on: a single delete gets an Undo, not a question; deleting many 
 
 - 2026-11-24, Hendri's alignment picks with the Mac (Mac canvas, rows 4 and 5): the words are Restore, Delete Now and Empty Recently Deleted on both apps (was Recover, Delete All Now). Undo is a dark line at the bottom, above the tab bar, "Moved to Recently Deleted · Undo", six seconds, as on the Mac. Deleting from the note screen or a task's sheet no longer asks first.
 
+- 2026-12-07, Hendri: "my done section is just going to turn into 1,000 done items with no purpose." A done task stays in Done for 30 days, then moves to Recently Deleted (30 more days to restore), on both apps (core `retireDoneTasks`, Mac commit 3094ee6). Open tasks are never cleared. The phone's bin now lists tasks as well as notes, each labelled in words.
+
 ## Open
 - Nothing for now.
 - The Mac still deletes for good and has no bin screen yet (the Mac track's call). Notes binned on the phone leave the Mac's lists.

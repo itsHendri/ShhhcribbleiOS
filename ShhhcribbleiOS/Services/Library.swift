@@ -21,6 +21,8 @@ struct LibraryNote: Identifiable, Hashable, Sendable {
     var deletedAt: Date?
     /// Where the note was made, shown in words on its row.
     var source: NoteSource = .iPhone
+    /// A task, not a note. Only Recently Deleted holds both.
+    var isTask = false
 
     init(
         id: UUID = UUID(),

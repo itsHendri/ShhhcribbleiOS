@@ -13,7 +13,7 @@ struct RecentlyDeletedView: View {
             List {
                 Section {
                     if library.trashed.isEmpty {
-                        Text("Nothing here. Deleted notes stay for 30 days.")
+                        Text("Nothing here. Deleted notes and tasks stay for 30 days.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -63,7 +63,7 @@ struct RecentlyDeletedView: View {
                     }
                 } footer: {
                     if !library.trashed.isEmpty {
-                        Text("Notes are removed for good after 30 days, on this iPhone and your Mac.")
+                        Text("Everything here is removed for good after 30 days, on this iPhone and your Mac. Done tasks come here 30 days after they were ticked.")
                     }
                 }
             }
@@ -77,7 +77,7 @@ struct RecentlyDeletedView: View {
                     Button("Restore All") {
                         let count = library.trashed.count
                         library.restoreAll()
-                        ToastManager.shared.show(count == 1 ? "Note restored" : "\(count) notes restored",
+                        ToastManager.shared.show(count == 1 ? "Restored" : "\(count) restored",
                                                  systemImage: "arrow.uturn.backward")
                     }
                     .disabled(library.trashed.isEmpty)
@@ -92,7 +92,7 @@ struct RecentlyDeletedView: View {
                 isPresented: $confirmEmpty,
                 titleVisibility: .visible
             ) {
-                Button(library.trashed.count == 1 ? "Delete 1 Note" : "Delete \(library.trashed.count) Notes",
+                Button(library.trashed.count == 1 ? "Delete 1 Item" : "Delete \(library.trashed.count) Items",
                        role: .destructive) {
                     library.deleteForever(ids: library.trashed.map(\.id))
                 }
@@ -105,7 +105,7 @@ struct RecentlyDeletedView: View {
 
     private func restore(_ note: LibraryNote) {
         library.restore(id: note.id)
-        ToastManager.shared.show("Note restored", systemImage: "arrow.uturn.backward")
+        ToastManager.shared.show(note.isTask ? "Task restored" : "Note restored", systemImage: "arrow.uturn.backward")
     }
 
     private func caption(_ note: LibraryNote) -> String {
@@ -116,6 +116,7 @@ struct RecentlyDeletedView: View {
                 : "Deleted " + date.formatted(.dateTime.day().month(.abbreviated))
         } ?? "Deleted"
         let days = left == 0 ? "removed today" : (left == 1 ? "1 day left" : "\(left) days left")
-        return "\(deleted) · \(days)"
+        // Said in words, so a task and a note are not told apart by an icon.
+        return "\(note.isTask ? "Task" : "Note") · \(deleted) · \(days)"
     }
 }

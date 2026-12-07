@@ -82,4 +82,16 @@ final class AlignmentTests: XCTestCase {
         XCTAssertTrue(list.isInTasks(noteID: noteID, item: "Email Anna"))
         XCTAssertEqual(store.notes.filter(\.isTask).count, 1)
     }
+
+    func testAnOldDoneTaskWaitsInRecentlyDeletedAsATask() {
+        let store = TranscriptStore(path: ":memory:")
+        let list = TaskList(store: store)
+        let id = list.add(text: "Sardines")
+        list.toggle(id: id)
+        let later = Date().addingTimeInterval(31 * 86_400)
+        XCTAssertEqual(store.retireDoneTasks(now: later), 1)
+        let bin = CoreBackend(store: store).trashed()
+        XCTAssertEqual(bin.map(\.id), [id])
+        XCTAssertEqual(bin.first?.isTask, true)
+    }
 }

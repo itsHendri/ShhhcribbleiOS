@@ -196,11 +196,12 @@ struct TasksView: View {
         TasksView.offerUndo(ids: ids)
     }
 
-    /// The same line as for notes: "Moved to Recently Deleted · Undo".
+    /// The same line as for notes, in words that are true for a task: it
+    /// has no bin, so the Undo is its only way back.
     static func offerUndo(ids: [UUID]) {
         guard !ids.isEmpty else { return }
         ToastManager.shared.show(
-            ids.count == 1 ? "Moved to Recently Deleted" : "\(ids.count) tasks moved to Recently Deleted",
+            ids.count == 1 ? "Task deleted" : "\(ids.count) tasks deleted",
             systemImage: "trash",
             actionLabel: "Undo"
         ) {

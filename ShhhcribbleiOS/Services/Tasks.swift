@@ -174,8 +174,7 @@ final class TaskList: ObservableObject {
     /// Deletes for good a task that is still in the bin. A restored task is
     /// left alone.
     func finishDelete(id: UUID) {
-        guard store.trashedNotes.contains(where: { $0.id == id && $0.isTask }) else { return }
-        store.deleteNote(id: id)
+        store.deleteTaskIfStillBinned(id: id)
     }
 
     /// Out of Recently Deleted again: the Undo after a delete.

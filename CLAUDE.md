@@ -4,6 +4,8 @@
 
 Read `../../docs/ECOSYSTEM.md` first. Where it and this file disagree, it wins.
 
+Where the work stands, what to test on the iPhone and what is left: `docs/STATUS.md` (paused 2026-12-12 after step 8, keyboard not started).
+
 - This app is revived. It shares one library (notes, tasks, reminders) with the Mac app, replaces Apple Reminders on the phone, and is a second receiver for the pocket recorder.
 - The paid Apple Developer Program is in place. Team `L9T3PX7HVH` is the paid team. The App Group is on the app and the widget; Stop and Cancel on the Live Activity run their intents in place (`openAppWhenRun: false`). The old free-team workarounds are gone (tidied 2026-11-24).
 - Reopened decisions (they no longer apply as written below): "No LLM post-processing, ever", "No AI summaries", "No iCloud sync". Cleanup and summaries run on-device with the same guards as the Mac app. Sync is the user's own iCloud, opt-in, off by default.

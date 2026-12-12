@@ -1,3 +1,4 @@
+import ShhhcribbleCore
 import AVFoundation
 import Combine
 import CoreML
@@ -119,7 +120,9 @@ final class TranscriptionStatus: ObservableObject {
 
     func set(_ status: ModelStatus) { self.model = status }
     func event(_ text: String) {
-        print("[Shhhcribble] \(text)")
+        // os.Logger so events are readable from a device log, not only in
+        // Xcode's console. Transcript text never goes through here in full.
+        diagLog.notice("\(text, privacy: .public)")
         self.lastEvent = text
     }
 
@@ -155,7 +158,17 @@ actor TranscriptionService {
     private static let tdtLiveInterval: TimeInterval = 0.7
     private var streamContinuation: AsyncStream<AVAudioPCMBuffer>.Continuation?
     private var lastPartial = ""
+    /// The format of the last buffer fed to the streaming engine, so Stop
+    /// can follow it with silence in the same format.
+    private var lastStreamFormat: AVAudioFormat?
+
+    /// Silence fed to the streaming engine after Stop. Without it the engine
+    /// drops a last word that ends right at the tap (tested 2026-12-07:
+    /// "Meeting, Anna tomorrow at three" came back without "three").
+    static let streamingTailSeconds: Double = 0.6
     private var tdtBuffers: [AVAudioPCMBuffer] = []
+    /// Whether this recording held any sound worth transcribing.
+    private var silenceGate = SilenceGate()
 
     private var finishContinuation: CheckedContinuation<String, Never>?
 
@@ -203,7 +216,7 @@ actor TranscriptionService {
         // Publish download fraction during the .downloading phase; reset to
         // nil for listing/compiling and on completion, so the play-button ring
         // only shows real byte transfer.
-        let progressHandler: DownloadUtils.ProgressHandler = { progress in
+        let progressHandler: ProgressHandler = { progress in
             Task { @MainActor in
                 if case .downloading = progress.phase {
                     TranscriptionStatus.shared.modelDownloadProgress = progress.fractionCompleted
@@ -290,14 +303,31 @@ actor TranscriptionService {
         await TranscriptionStatus.shared.event("Drained buffers")
 
         var text = ""
+        let heard = silenceGate.heardSpeech
+        await TranscriptionStatus.shared.event(String(
+            format: "Silence gate: floor %.4f, peak %.4f, loud %.2f of %.1f s, %@",
+            silenceGate.floorRMS, silenceGate.peakRMS, silenceGate.loudSeconds, silenceGate.seconds,
+            heard ? "transcribing" : "no speech"))
+        #if DEBUG
+        // Read back from the device's preferences when tuning the gate.
+        UserDefaults.standard.set([
+            "floor": Double(silenceGate.floorRMS), "peak": Double(silenceGate.peakRMS),
+            "loud": silenceGate.loudSeconds, "seconds": silenceGate.seconds, "heard": heard,
+        ], forKey: "debugLastSilenceGate")
+        #endif
         switch loadedMode {
         case .streaming:
             if let m = streamingManager {
+                // Let the engine hear the end of the last word.
+                if heard, let format = lastStreamFormat,
+                   let tail = Self.silence(seconds: Self.streamingTailSeconds, format: format) {
+                    _ = try? await m.process(audioBuffer: tail)
+                }
                 text = (try? await m.finish()) ?? ""
             }
             if text.isEmpty { text = lastPartial }
         case .tdt:
-            if let m = tdtManager, !tdtBuffers.isEmpty {
+            if heard, let m = tdtManager, !tdtBuffers.isEmpty {
                 await TranscriptionStatus.shared.event("TDT transcribing \(tdtBuffers.count) buffers…")
                 if let merged = Self.concatenate(buffers: tdtBuffers) {
                     var decoderState = TdtDecoderState.make()
@@ -312,12 +342,15 @@ actor TranscriptionService {
         case .none:
             break
         }
+        // The streaming engine still has to be finished above, but what it
+        // made of room noise is not kept.
+        if !heard { text = "" }
         await TranscriptionStatus.shared.event("Finish returned: \"\(text.prefix(200))\"")
 
         resumeFinish(text)
     }
 
-    /// Real abort — drop audio, skip transcription, skip SwiftData write,
+    /// Real abort — drop audio, skip transcription, skip the library write,
     /// restore clipboard immediately. Invoked by the in-app Cancel button.
     func cancelRecording() async {
         guard recording, !stopRequested else {
@@ -344,11 +377,183 @@ actor TranscriptionService {
 
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
 
+    // MARK: - File transcription
+
+    /// True while an audio file is being transcribed. Recording waits for
+    /// it: one job at a time on the speech model.
+    private var fileBusy = false
+
+    /// Transcribes an audio file and returns the raw text. Always uses
+    /// Parakeet TDT v3, whatever engine is chosen for dictation, because a
+    /// file has no need for live partials and deserves punctuation. If the
+    /// dictation engine is the streaming one, a TDT model is loaded just for
+    /// this call and released afterwards.
+    func transcribeFile(at url: URL) async throws -> String {
+        let manager: AsrManager
+        var temporary = false
+        if loadedMode == .tdt, let loaded = tdtManager {
+            manager = loaded
+        } else {
+            let mlConfig = MLModelConfiguration()
+            let useANE = UserDefaults.standard.object(forKey: "useANE") as? Bool ?? true
+            mlConfig.computeUnits = useANE ? .cpuAndNeuralEngine : .cpuOnly
+            let models = try await AsrModels.downloadAndLoad(configuration: mlConfig, version: .v3)
+            let fresh = AsrManager(config: .default)
+            try await fresh.loadModels(models)
+            manager = fresh
+            temporary = true
+        }
+        var decoderState = TdtDecoderState.make()
+        do {
+            let result = try await manager.transcribe(url, decoderState: &decoderState)
+            if temporary { await manager.cleanup() }
+            return result.text
+        } catch {
+            if temporary { await manager.cleanup() }
+            throw error
+        }
+    }
+
+    /// A file from the pocket recorder: the raw words and the length. The
+    /// core's `RecorderReceiver` saves the note; this only listens. Always
+    /// Parakeet TDT v3, like an imported file. Refused while a recording or
+    /// another file is in progress, so the receiver tries it again on its
+    /// next look (it only clears the mailbox after a save).
+    func transcribeForRecorder(_ url: URL) async throws -> (raw: String, duration: Double) {
+        guard !recording, !fileBusy else { throw RecorderBusy() }
+        fileBusy = true
+        defer { fileBusy = false }
+        let duration: Double = (try? AVAudioFile(forReading: url)).map {
+            Double($0.length) / $0.processingFormat.sampleRate
+        } ?? 0
+        let raw = try await transcribeFile(at: url)
+        return (raw, duration)
+    }
+
+    struct RecorderBusy: LocalizedError {
+        var errorDescription: String? { "Shhhcribble was busy recording; it will try again." }
+    }
+
+    /// Turns an audio file into a note. `id` becomes the note's id; saving
+    /// is insert-if-absent, so importing the same recording twice (two
+    /// receivers fetching one recorder file) leaves one note. Returns true
+    /// when a new note was saved. The clipboard is left alone.
+    @discardableResult
+    func importAudioFile(
+        _ url: URL,
+        id: UUID = UUID(),
+        createdAt: Date = Date()
+    ) async -> Bool {
+        guard !recording, !fileBusy else {
+            await MainActor.run {
+                ToastManager.shared.show("Busy, try again in a moment", systemImage: "hourglass")
+            }
+            return false
+        }
+        fileBusy = true
+        defer { fileBusy = false }
+
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+        await MainActor.run {
+            ToastManager.shared.show("Transcribing file…", systemImage: "waveform")
+        }
+        do {
+            let duration: TimeInterval = (try? AVAudioFile(forReading: url)).map {
+                Double($0.length) / $0.processingFormat.sampleRate
+            } ?? 0
+            let raw = try await transcribeFile(at: url)
+            let text = await TextFinisher.finish(raw).text
+            guard !text.isEmpty else {
+                await TranscriptionStatus.shared.event("File import: no speech")
+                await MainActor.run {
+                    ToastManager.shared.show("No speech detected", systemImage: "waveform.slash")
+                }
+                return false
+            }
+            let inserted = await MainActor.run {
+                Library.shared.insert(
+                    transcript: text,
+                    duration: duration,
+                    trigger: .file,
+                    id: id,
+                    createdAt: createdAt,
+                    rawTranscript: raw
+                )
+            }
+            await TranscriptionStatus.shared.event(inserted ? "File import: saved" : "File import: already present")
+            await MainActor.run {
+                ToastManager.shared.show(
+                    inserted ? "Saved from file" : "Already in your notes",
+                    systemImage: inserted ? "tray.and.arrow.down.fill" : "checkmark"
+                )
+            }
+            return inserted
+        } catch {
+            await TranscriptionStatus.shared.event("File import failed: \(error)")
+            await MainActor.run {
+                ToastManager.shared.show("Couldn't transcribe that file", systemImage: "exclamationmark.triangle")
+            }
+            return false
+        }
+    }
+
+    #if DEBUG
+    /// Test hook, debug builds only. Launching with `-ShhhTestClip <path>`
+    /// feeds that audio file into the pipeline in place of the microphone
+    /// and stops by itself at the end, so transcription can be checked end
+    /// to end with no hardware. AudioRecorder is not involved at all.
+    static var debugClipURL: URL? {
+        guard let path = UserDefaults.standard.string(forKey: "ShhhTestClip"),
+              !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    private static func feedDebugClip(
+        _ url: URL,
+        into continuation: AsyncStream<AVAudioPCMBuffer>.Continuation
+    ) {
+        Task.detached {
+            try? await TranscriptionService.shared.ensureModelLoaded()
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            do {
+                let file = try AVAudioFile(forReading: url)
+                let format = file.processingFormat
+                let chunk: AVAudioFrameCount = 4800
+                while file.framePosition < file.length {
+                    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk) else { break }
+                    try file.read(into: buffer, frameCount: chunk)
+                    if buffer.frameLength == 0 { break }
+                    continuation.yield(buffer)
+                    // About four times real time: fast, but still arrives
+                    // in pieces the way microphone audio does.
+                    let seconds = Double(buffer.frameLength) / format.sampleRate / 4
+                    try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                }
+            } catch {
+                await TranscriptionStatus.shared.event("Test clip failed: \(error)")
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            await TranscriptionService.shared.stopRecording()
+        }
+    }
+    #endif
+
     func recordAndTranscribe(
         trigger: TriggerSource = .manual,
         appendingTo: UUID? = nil
     ) async throws {
         guard !recording else { return }
+        guard !fileBusy else {
+            await MainActor.run {
+                ToastManager.shared.show("Finishing a file first", systemImage: "hourglass")
+                if TranscriptionStatus.shared.phase == .recording {
+                    TranscriptionStatus.shared.setPhase(.idle)
+                }
+            }
+            return
+        }
 
         // Pre-flight mic permission so we don't fail silently inside the
         // tap install. Surface a typed error UX in the recording overlay.
@@ -374,12 +579,14 @@ actor TranscriptionService {
         cancelled = false
         lastPartial = ""
         tdtBuffers.removeAll(keepingCapacity: true)
+        silenceGate.reset()
+        lastStreamFormat = nil
         tdtLastLiveAt = nil
         recordingStartedAt = Date()
         currentTrigger = trigger
         appendTargetId = appendingTo
         if let id = appendingTo {
-            let title = await NotesRepository.shared.title(for: id)
+            let title = await Library.shared.title(for: id)
             await MainActor.run {
                 TranscriptionStatus.shared.appendTargetTitle = title
             }
@@ -452,6 +659,12 @@ actor TranscriptionService {
 
         let buffers = AsyncStream<AVAudioPCMBuffer>(bufferingPolicy: .unbounded) { continuation in
             self.streamContinuation = continuation
+            #if DEBUG
+            if let clip = Self.debugClipURL {
+                Self.feedDebugClip(clip, into: continuation)
+                return
+            }
+            #endif
             do {
                 try recorder.start(
                     onBuffer: { buffer in
@@ -494,6 +707,7 @@ actor TranscriptionService {
             }
             let feed = Task.detached {
                 for await buffer in buffers {
+                    await TranscriptionService.shared.observeLevel(buffer)
                     do {
                         _ = try await manager.process(audioBuffer: buffer)
                     } catch {
@@ -557,9 +771,11 @@ actor TranscriptionService {
             return
         }
 
-        let filterOn = UserDefaults.standard.object(forKey: "filterFillerWords") as? Bool ?? true
-        let afterFiller = filterOn ? FillerWordFilter.filter(transcript) : transcript
-        let filtered = SubstitutionPass.apply(afterFiller, rules: SubstitutionPass.currentRules())
+        // Dictionary, then on-device cleanup when it is on and available,
+        // else the filler filter. Once, on the final text only.
+        let finished = await TextFinisher.finish(transcript)
+        let filtered = finished.text
+        await TranscriptionStatus.shared.event(finished.cleaned ? "Cleaned up on device" : "Cleanup not used")
         guard !filtered.isEmpty else {
             await TranscriptionStatus.shared.event("Empty transcript — no speech detected")
             await MainActor.run {
@@ -575,7 +791,7 @@ actor TranscriptionService {
         let duration = recordingStartedAt.map { Date().timeIntervalSince($0) } ?? 0
         let trigger = currentTrigger
         let target = appendTargetId
-        await commit(filtered, duration: duration, trigger: trigger, appendingTo: target)
+        await commit(filtered, raw: transcript, duration: duration, trigger: trigger, appendingTo: target)
         await TranscriptionStatus.shared.event(target == nil ? "Copied to clipboard" : "Added to note")
         await maybeAutoBackground()
     }
@@ -589,6 +805,8 @@ actor TranscriptionService {
     private func tdtLiveTranscribe() async {
         guard !stopRequested, !tdtLiveRunning, let m = tdtManager else { return }
         guard !tdtBuffers.isEmpty else { return }
+        // Room noise alone would give a phantom word on screen.
+        guard silenceGate.heardSpeech else { return }
         tdtLiveRunning = true
         defer { tdtLiveRunning = false }
 
@@ -601,7 +819,7 @@ actor TranscriptionService {
             guard !text.isEmpty else { return }
             let filterOn = UserDefaults.standard.object(forKey: "filterFillerWords") as? Bool ?? true
             let afterFiller = filterOn ? FillerWordFilter.filter(text) : text
-            let filtered = SubstitutionPass.apply(afterFiller, rules: SubstitutionPass.currentRules())
+            let filtered = Vocabulary.shared.apply(to: afterFiller)
             // In-app overlay gets the full transcript so the typewriter
             // can extend it smoothly. The Live Activity gets only a bounded
             // tail because widget update payloads are rate-limited and the
@@ -619,11 +837,31 @@ actor TranscriptionService {
         }
     }
 
+    private func observeLevel(_ buffer: AVAudioPCMBuffer) {
+        silenceGate.observe(buffer)
+        lastStreamFormat = buffer.format
+    }
+
+    /// A zeroed buffer of `seconds` in `format`.
+    static func silence(seconds: Double, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let frames = AVAudioFrameCount(seconds * format.sampleRate)
+        guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
+        buffer.frameLength = frames
+        // A new buffer's memory is not promised to be zero.
+        if let data = buffer.floatChannelData {
+            for ch in 0..<Int(format.channelCount) { memset(data[ch], 0, Int(frames) * MemoryLayout<Float>.size) }
+        } else if let data = buffer.int16ChannelData {
+            for ch in 0..<Int(format.channelCount) { memset(data[ch], 0, Int(frames) * MemoryLayout<Int16>.size) }
+        }
+        return buffer
+    }
+
     private func appendTdtBuffer(_ buffer: AVAudioPCMBuffer) {
         // Copy the buffer — the tap reuses backing storage, so holding the
         // original reference would mutate under us.
         guard let copy = Self.copy(buffer: buffer) else { return }
         tdtBuffers.append(copy)
+        silenceGate.observe(copy)
 
         // Event-driven trigger: whenever fresh audio lands and enough time
         // has elapsed since the last transcribe, kick one off. This catches
@@ -663,7 +901,7 @@ actor TranscriptionService {
         // pill, the clipboard already holds the latest transcript.
         let filterOn = UserDefaults.standard.object(forKey: "filterFillerWords") as? Bool ?? true
         let afterFiller = filterOn ? FillerWordFilter.filter(partial) : partial
-        let filtered = SubstitutionPass.apply(afterFiller, rules: SubstitutionPass.currentRules())
+        let filtered = Vocabulary.shared.apply(to: afterFiller)
         await MainActor.run {
             ShhhcribbleActivityManager.shared.update(snippet: liveActivitySnippet)
             TranscriptionStatus.shared.partialSnippet = filtered
@@ -681,19 +919,52 @@ actor TranscriptionService {
     @MainActor
     private func commit(
         _ text: String,
+        raw: String,
         duration: TimeInterval,
         trigger: TriggerSource,
         appendingTo: UUID?
     ) {
         UIPasteboard.general.string = text
         if let id = appendingTo {
-            NotesRepository.shared.append(transcript: text, to: id)
+            Library.shared.append(transcript: text, to: id)
             ToastManager.shared.show("Added to note", systemImage: "text.append")
+        } else if case .meeting(let title, let start, let end, let allDay) =
+                    SpokenIntent.parse(text, now: Date(), calendar: .current) {
+            // "Meeting, ...": a card at the top of Tasks waiting for a yes.
+            // Nothing reaches the calendar before Add to Calendar.
+            let id = TaskList.shared.addMeeting(
+                title: title, start: start, end: end, allDay: allDay,
+                spokenText: raw, trigger: trigger, duration: duration
+            )
+            ToastManager.shared.show(
+                "Meeting to confirm in Tasks",
+                systemImage: "calendar",
+                actionLabel: "Undo"
+            ) {
+                TaskList.shared.notAMeeting(id: id, text: text)
+            }
+        } else if case .task(let body, let due, let allDay) =
+                    SpokenIntent.parse(text, now: Date(), calendar: .current) {
+            // "Reminder, ..." or "To-do, ...": a task at once, with one tap
+            // to turn it back into the note it was spoken as.
+            let id = TaskList.shared.add(
+                text: body, dueAt: due, allDay: allDay,
+                spokenText: raw, trigger: trigger, duration: duration
+            )
+            let when = due.map { " · " + DueLabel.text(for: $0, allDay: allDay) } ?? ""
+            ToastManager.shared.show(
+                (due == nil ? "To-do added" : "Reminder set") + when,
+                systemImage: due == nil ? "checklist" : "bell.fill",
+                actionLabel: "Undo"
+            ) {
+                TaskList.shared.makePlainNote(id: id, text: text)
+            }
         } else {
-            NotesRepository.shared.insert(
+            Library.shared.insert(
                 transcript: text,
                 duration: duration,
-                trigger: trigger
+                trigger: trigger,
+                rawTranscript: raw
             )
             // Toast handles the success haptic so we don't double up.
             ToastManager.shared.show("Copied to clipboard", systemImage: "doc.on.doc.fill")

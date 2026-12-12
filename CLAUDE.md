@@ -1,5 +1,49 @@
 # ShhhcribbleiOS — Claude Code context
 
+## 2026-11-19: revived as part of the Shhhcribble ecosystem
+
+Read `../../docs/ECOSYSTEM.md` first. Where it and this file disagree, it wins.
+
+Where the work stands, what to test on the iPhone and what is left: `docs/STATUS.md` (paused 2026-12-12 after step 8, keyboard not started).
+
+- This app is revived. It shares one library (notes, tasks, reminders) with the Mac app, replaces Apple Reminders on the phone, and is a second receiver for the pocket recorder.
+- The paid Apple Developer Program is in place. Team `L9T3PX7HVH` is the paid team. The App Group is on the app and the widget; Stop and Cancel on the Live Activity run their intents in place (`openAppWhenRun: false`). The old free-team workarounds are gone (tidied 2026-11-24).
+- Reopened decisions (they no longer apply as written below): "No LLM post-processing, ever", "No AI summaries", "No iCloud sync". Cleanup and summaries run on-device with the same guards as the Mac app. Sync is the user's own iCloud, opt-in, off by default.
+- Storage is the shared library, `ShhhcribbleCore`, a local Swift package at `../mac-app/Core` (SQLite, schema owned by the Mac track). This repo builds only with the Mac repo checked out beside it. SwiftData is gone; the old SwiftData file is left on disk, unread.
+- The database lives in the App Group container (`Library/Shhhcribble/library.sqlite`, three files while open). Only the app opens `TranscriptStore` (`SharedLibrary.store`); the widget and keyboard use the core's `LibraryReader`. Tests get a store at a temp path.
+- Notes are read and written only through `Library` (`Services/Library.swift`), a value-type seam. `CoreBackend.swift` and `Vocabulary.swift` are the only files that use the core's types for notes and the dictionary. Never read the store from a view.
+- A phone note is a core `Note` with origin `.phone`, the trigger in `originDetail`, the length in `durationSec`, the unfiltered text in `rawText`. Editing text on the phone clears the Mac's `richText`. Tasks are kept out of the notes list.
+- Custom words and substitutions are entries in the shared dictionary (a custom word is an entry whose replacement is the phrase itself). Custom filler words stay in UserDefaults on the phone. The pref keys `customHotwords` and `substitutionRules` are read once, to move old values over.
+- Tasks are notes with `isTask` set. Views and services reach them only through `TaskList` (`Services/Tasks.swift`). A recording that starts with "Reminder", "Remind me" or "To-do" becomes a task at once (the core's `SpokenIntent`), with an Undo on the toast that turns it back into the note as spoken. "Meeting" becomes a card at the top of Tasks (see the alignment picks below).
+- Alerts are local notifications, one per open task with a due time ahead, the task id as the notification id (`Services/ReminderScheduler.swift`, rules in `ReminderPlan`). They are re-planned after every change to the stored notes, including changes from another process. Actions: Done, Snooze 10 minutes. Permission is asked when the first task with a time exists, not at launch.
+- The final text is made once, after Stop, by `TextFinisher` (`Services/TextFinisher.swift`): shared dictionary on the raw words, then the core's on-device cleanup (`TranscriptCleaner`, Apple's model, guarded) when the `cleanupEnabled` pref is on (default) and the model is available, then the filler filter. When cleanup is off, unavailable or rejected, dictionary then filler filter. Live partials never use the model. The raw words are kept in `rawText`.
+- Summaries are made only on request, from the note screen, by the core's `TranscriptSummarizer`, and stored on the note (`Library.saveSummary`). An action item can be added to Tasks with one tap.
+- Home-screen widgets (`ShhhcribbleWidget/HomeWidgets.swift`, design in `docs/design/tasks-widget.md`): a large "To do" widget (count, six open tasks, tick on the right) and a medium "Record" widget (latest note, round record button). They read through the core's `LibraryReader` and never open the store. A tick runs `CompleteTaskIntent` in the widget's process; the reader signals the app, which drops the alert. The app reloads widget timelines after every change to the stored notes. `Services/LibraryLocation.swift` (database path, due-time wording) is compiled into both targets.
+- URL scheme additions: `shhhcribble://widget-record` (starts a recording that behaves like the in-app button), `shhhcribble://tasks`, `shhhcribble://notes`.
+- Music and recording (Hendri, 2026-11-20): pause, then resume. The record-only session pauses other apps' audio while recording, and `AudioRecorder.stop()` calls `AudioSessionManager.deactivate()` (notify others) after the engine stops, so Spotify or Music resumes. Confirmed by ear on Hendri's iPhone 17 Pro with AirPods and Spotify on 2026-11-20. Mixing with other audio was considered and turned down: on AirPods it drops music to call quality and on the speaker it leaks into the transcript.
+- Silence gate (`Services/SilenceGate.swift`, 2026-11-20): a recording under 0.5 s, or with less than 0.15 s above RMS 0.006 (about -44 dBFS, judged in 50 ms slices), is "No speech detected" without a transcription. The live preview waits for the gate too. Fixes Parakeet's phantom word on silence. Tuned on this Mac's microphone in the simulator (room 0.10 s loud, soft speech 0.80 s and more); not yet measured on the iPhone's microphone. Debug builds store the last recording's levels under `debugLastSilenceGate` for tuning.
+- Deleting (`docs/design/deleting.md`): a delete moves the note (or task) to the shared Recently Deleted bin (core schema 19, `trashNote` / `restoreNote`), kept 30 days and synced; the library purges older ones when it opens. Every delete shows Undo for six seconds. Only `RecentlyDeletedView` deletes for good. Done tasks are deleted for good 30 days after they were ticked: Done is the tasks' safety net, the bin is for notes (Hendri, 2026-12-07; the core's `retireDoneTasks`, run by `purgeTrash`, which the app calls at launch and every time it comes to the front). Open tasks are never cleared. A task deleted by hand is gone for good once its six-second Undo has passed (`TaskList.delete`: bin first so Undo can restore it, then the core's `deleteTaskIfStillBinned` after 7 s; `purgeTrash` also clears tasks left in the bin over 60 s). Its Undo line reads "Task deleted · Undo"; Recently Deleted lists notes only (Hendri, 2026-12-07: "Gone after Undo"). No delete-all in the Notes header. The bin opens from a "Recently Deleted" row at the top of the notes list (shown while it holds anything) or `shhhcribble://deleted`. Deleting several goes through Select in the Notes header.
+- iCloud sync (`Services/SyncService.swift`, the core's `LibrarySync`, Mac repo commit `38e21a9`): off by default; Settings › Sync turns it on through a sheet with the plain-words disclosure (`SyncService.disclosure`). Container `iCloud.com.shhhcribble.library`, zone `Library`, pushes through `remote-notification`. `ShhhCloudKitEnabled` in Info.plist must match the iCloud entitlement in project.yml; it sets `LibrarySync.appDeclaresCloudKit`. A held mass delete shows `HeldDeletesCard` on Notes and in Settings. The CloudKit schema starts in Development and needs a Production deploy (Mac track) before any release.
+- Pocket recorder (step 8, 2026-12-07): `Services/RecorderInbox.swift` runs the core's `RecorderReceiver` (Mac main `4cba8d2`) at launch and when the app comes to the front (at most once a minute), and from Settings › Pocket recorder › Check Now. The mailbox address and receiver token are one iCloud Keychain item shared with the Mac (the core's `MailboxCredentials`, Mac main `c69d67a`; access group `L9T3PX7HVH.com.shhhcribble.shared` in project.yml), so they are typed on one device only (Hendri, 2026-12-12). Settings shows "Mailbox connected" when it is there, else "Set Up by Hand", which writes the same item. Forget Mailbox removes it on every device. The old phone-only token and `recorderMailboxURL` default are moved over once and removed. The Mac only shares from a provisioned build (its sync test build until the release profile has the key). Files are transcribed by `TranscriptionService.transcribeForRecorder` (Parakeet TDT, refused while recording so the next look retries) and finished by `TextFinisher`. Audio stays in the App Group (`RecorderAudio/`) for 30 days when "Keep recordings" is on, never synced. No background fetch: iOS gives no time for it, so recordings arrive when the app is opened, or through the Mac and sync.
+- Audio files become notes through `TranscriptionService.importAudioFile(_:id:)` (always Parakeet TDT v3, insert-if-absent by id). The recorder receiver will call the same function with the recording id. When the phone runs the core's `RecorderReceiver` (Mac branch `shhhcribble/recorder-receiver`, not on main as of 2026-12-07): a recording with no speech under 3 s makes no note (`RecorderReceiver.minimumSilentNoteSeconds`, Hendri); the mailbox copy is cleared and `Report.skipped` counts it; 3 s or longer with no speech still makes a "Nothing was heard" note.
+- Tests: `xcodebuild ... test` runs unit tests plus a real-model run on `ShhhcribbleiOSTests/Fixtures/spoken-clip.wav`. In debug builds, launching with `-ShhhTestClip <path>` feeds a clip in place of the microphone.
+- Parity rule (Hendri, 2026-11-20): the library is shared, so its features are too. The phone has no note field the Mac lacks. The separately editable title is dropped when the shared core is adopted; the title is derived from the first line, as on the Mac.
+- Tasks widget: direction D, Tasks plus capture (`docs/design/tasks-widget.md`).
+- Mac and iPhone alignment (Hendri's picks, 2026-11-24, Mac canvas page "? Review" rows 1 to 6; list in the shared notes `mac-track-a-ux-round-picks-2026-11-24.md`):
+  - Notes list rows: two lines of the note, then "time · source · length" (`NoteSource`: iPhone / Recorder / Typed / Summary), grouped by day (Today, Yesterday, then the date). No copy button on the row; Copy is in the note's toolbar (long press still offers it).
+  - Undo after any delete (note, several, task, note screen): the dark line at the bottom above the tab bar, "Moved to Recently Deleted · Undo", six seconds. No "Delete this?" question first. Any toast with a button is that line; plain confirmations sit in the same place, never over a title. The tab bar and play button step aside while the keyboard is up.
+  - Recently Deleted words, the same as the Mac: Restore, Restore All, Delete Now, Empty Recently Deleted.
+  - The look (Hendri's pick C, 2026-11-24, all three surfaces): one blue, #0064EB light / #3D8BFF dark, in the `AccentColor` asset of the app and the widget (global accent set in project.yml) and `WidgetLook.accent`; no hard-coded blue anywhere. System backgrounds; the widget's violet and cream are gone. Overdue: fill #FDE3DE / words #8A1F11 in light, #3B0A04 / #FFB4A8 in dark, always the word ("OverdueLook" in TasksView, "WidgetLook" in the widget). Round checkboxes. Filled blue buttons and round buttons use the light-mode blue in both modes (`Color.accentFill`, white words 5.2:1), and blue words on grey buttons are #5A9CFF in dark (`Color.accentOnGrey`) (Hendri's pick C, 2026-11-24; white on #3D8BFF was 3.3:1; the grey-button blue is #005EDD in light, 4.9:1 on the phone's #EDEDEF). The values come from the core's `Look` (`Color(look:)` in `LibraryLocation.swift`); the AccentColor assets repeat the accent because the system tint needs an asset. Row words and day headings come from the core's `ShelfText`. A summary's to-do goes to Tasks through `promoteActionItem` with the note's id, so it is added once and shows "In Tasks" after.
+  - A spoken "Meeting, ..." is routed on the phone now: a card under "To confirm" at the top of Tasks (what, when, what was said; Add to Calendar / Change / Not a Meeting), Undo on the toast turns it back into the note as spoken. Add to Calendar asks for write-only calendar access (`Services/CalendarWriter.swift`); nothing is written before that tap.
+- Still load-bearing, unchanged: the AirPods audio rules, tap-to-stop, no input device picker, no voice processing.
+- The sprint list below is history. The current order of work is the approved plan of 2026-11-19.
+
+## Design canvas
+
+- 2026-11-19: [Shhhcribble iPhone](https://claude.ai/artifact/QiwDgUnpfz29rQK9GjegHN). Design rounds follow the `design-canvas` skill. Decisions are recorded in `docs/design/`.
+
+---
+
 Read this at the start of every session. It is the single source of truth for architecture decisions and hard constraints. Don't relitigate anything marked **load-bearing** without a strong reason and a note added here.
 
 ---
@@ -253,6 +297,7 @@ struct ShhhcribbleShortcuts: AppShortcutsProvider {
 |---|---|---|---|
 | `asrMode` | String (`AsrMode.rawValue`) | `"streaming"` | Engine choice: `streaming` (StreamingEouAsrManager) or `tdt` (Parakeet TDT v3 via AsrManager) |
 | `filterFillerWords` | Bool | `true` | Strip um/uh/hmm etc. |
+| `cleanupEnabled` | Bool | `true` | On-device cleanup after Stop (Apple's model, through the shared core) |
 | `customHotwords` | [String] | `[]` | Casing-rewrite list (NOT real engine biasing — see "Vocabulary pipeline" notes) |
 | `substitutionRules` | Data (JSON) | `{}` | Key-value find-replace dictionary |
 | `customFillerWords` | [String] | `[]` | User-added filler words |
@@ -319,8 +364,8 @@ The keyboard extension (`ShhhcribbleKeyboard`) injects transcribed text directly
 ## Build sequence
 
 **Sprint 1 — Foundation**
-1. ✅ Re-sign all targets under your Apple Developer team (Personal Team `L9T3PX7HVH` pinned in `project.yml`)
-2. ⏸ Set up App Group `group.com.shhhcribble` on all targets — **deferred to Sprint 5**, hard-blocked on paid Developer Program (Personal Team can't include `application-groups` entitlement). Until then, App Group entries are stripped from `*.entitlements` and `LiveActivityIntent` uses `openAppWhenRun: true` as a workaround.
+1. ✅ Re-sign all targets under the Apple Developer team (`L9T3PX7HVH` pinned in `project.yml`)
+2. ✅ App Group `group.com.shhhcribble` on the app and the widget (restored 2026-11-19 with the paid team).
 3. ✅ Audit existing Swift files — refactor into feature folder structure above
 4. ✅ Replace any UserDefaults note persistence with SwiftData `Note` model
 5. ✅ Add Control Center widget — lives as `RecordControlWidget.swift` inside `ShhhcribbleWidget/` rather than a separate target
@@ -360,12 +405,7 @@ B4. ✅ Markdown view/edit auto-toggle on `NoteDetailView`. New [String+Markdown
 B5. ✅ Sub-feature B (image attachments) deliberately deferred. Per the [PR-bundling memory](file:.claude/projects/-Users-hendri-ShhhcribbleiOS/memory/feedback_pr_bundling_strategy.md), image attachments require an `Attachment` `@Model` + `@Relationship`, which forces the first `VersionedSchema` migration. That gets its own PR + TestFlight cycle so any migration regression is observable in isolation. Sprint 4.5+1 ships only the additive view-layer + service-layer changes.
 
 **Sprint 5 — Keyboard extension (Phase 2)**
-19. **PREREQ — Restore App Group + paid Developer Program signing.**
-    - Enrol in paid Apple Developer Program; pin paid team ID in `project.yml`.
-    - Restore `application-groups` entry to `ShhhcribbleiOS.entitlements` and `ShhhcribbleWidget.entitlements`; add new `ShhhcribbleKeyboard.entitlements` with the same group.
-    - Flip `openAppWhenRun: true` → `false` on `StopRecordingIntent` and `CancelRecordingIntent`.
-    - Drop the `.widgetURL(shhhcribble://open)` lock-screen workaround — per-button intents take over again.
-    - Verify install on device end-to-end before adding any keyboard code (see Working notes — App Group + Personal Team).
+19. ✅ Prerequisite done 2026-11-19: paid team, App Group, Live Activity intents in place.
 20. `ShhhcribbleKeyboard` target + `UIInputViewController`
 21. App Group microphone handoff flow (main app records, writes transcript to shared container; keyboard reads from container)
 22. `UITextDocumentProxy` text injection — at this point ClipboardService snapshot/restore wraps the autopaste so the user's prior clipboard survives
@@ -404,7 +444,7 @@ These are gotchas and conventions discovered while building Sprint 1 + the recor
 
 ### Build & install on a physical iPhone (CLI)
 
-Xcode UI is fine, but Cmd-R from Xcode silently fails when the App Group entitlement is in play under a free Personal Team. Direct `devicectl` install is the reliable path during development:
+Xcode's Run works with the paid team; from the command line, build and install with `devicectl`:
 
 ```bash
 xcodebuild -project ShhhcribbleiOS.xcodeproj -scheme ShhhcribbleiOS \
@@ -418,35 +458,9 @@ xcrun devicectl device install app \
 
 Get the device UDID with `xcrun devicectl list devices`. The `Failed to load provisioning paramter list...code=1002 "No provider was found"` warning that `devicectl` always emits is harmless — installation completes anyway.
 
-### Personal Team signing — pin the team ID in `project.yml`
+### Team ID pinned in `project.yml`
 
-`xcodegen` regenerates the project on every run and **blanks out** the development team selection from the pbxproj. To stop the manual "set team in Xcode every time" loop, the Personal Team ID is pinned in [project.yml](project.yml) under each target's `settings.base`:
-
-```yaml
-DEVELOPMENT_TEAM: L9T3PX7HVH
-```
-
-That's the user's personal team. Do not commit a paid program team ID here — Personal Team is intentional for development.
-
-### App Group + Personal Team don't mix
-
-Personal Team accounts cannot include the `com.apple.security.application-groups` entitlement in their auto-generated provisioning profiles. With it set, Xcode "Build Succeeded" but install silently fails (no error in the navigator). The App Group entries in [ShhhcribbleiOS.entitlements](ShhhcribbleiOS/ShhhcribbleiOS.entitlements) and [ShhhcribbleWidget.entitlements](ShhhcribbleWidget/ShhhcribbleWidget.entitlements) are intentionally **stripped** for now, with a marker comment in `project.yml` so we restore them when the app moves to a paid Apple Developer Program account.
-
-**Restore App Group when:**
-1. User enrols in paid Apple Developer Program
-2. Sprint 5 begins (keyboard extension needs the App Group container to coordinate with main app)
-
-### LiveActivityIntent + Personal Team
-
-`LiveActivityIntent.perform()` is meant to run in the main app's process when the user taps a button on a Live Activity. With a free Personal Team and **no App Group entitlement**, the cross-process routing from widget extension → main app silently fails (intent never fires). Workaround currently in place:
-
-```swift
-public static var openAppWhenRun: Bool = true
-```
-
-Both `StopRecordingIntent` and `CancelRecordingIntent` use `openAppWhenRun: true` so tapping them from the lock screen forces unlock + foreground. Comment markers in both files note when to flip back to `false` (after paid program + App Group restored).
-
-The Cancel/Stop buttons on the lock-screen Live Activity card are now **decorative only**. The whole card is tappable via `.widgetURL(URL(string: "shhhcribble://open")!)` which deep-links into the app — user stops via the in-app overlay. This avoids relying on intent routing entirely. Restore the per-button intents in Sprint 5 when the App Group comes back.
+`xcodegen` regenerates the project on every run and blanks out the team chosen in Xcode, so `DEVELOPMENT_TEAM: L9T3PX7HVH` (the paid team) is pinned under each target's `settings.base` in [project.yml](project.yml).
 
 ### Diagnostic logging on physical devices
 
@@ -608,7 +622,7 @@ Logged at the end of Sprint 4 — none of these block TestFlight, but flagging s
 - **Retry button has no progress feedback.** In the model-load-failed error card, tapping Retry runs `TranscriptionService.shared.reloadModel()` (3–5 s on a cold load) before dismissing the overlay. During that wait the button stays tappable and there's no spinner — user has no signal that anything is happening. ~10 lines: add an `@State var reloading = false` to `ErrorCard`, swap the label for a `ProgressView` while reloading, disable the button. Low priority because model-load failure is rare on a healthy device.
 - **`SubstitutionPass.currentRules()` rebuilds the dict per call.** [String+Substitutions.swift](ShhhcribbleiOS/Extensions/String+Substitutions.swift) reads `UserDefaults` and JSON-decodes `substitutionRules` every time it's called. During streaming partials that's ~3–5 invocations/sec. Imperceptible at current dict sizes (single-digit entries) but the cleaner shape is a cached snapshot invalidated on AppStorage change. Defer until profiling shows it.
 - **Custom Words footer copy** — "Auto-corrects the casing of these words in transcripts. Best for proper nouns and brand names that Parakeet hears correctly but doesn't capitalise. For mis-transcribed words, use Substitutions instead." Pending a real on-device read; tighten if it reads off.
-- **TDT hallucinates phantom words on silence.** In Parakeet TDT v3 mode, recording near-silence produces a phantom transcript that always starts with "Recording" and is sometimes followed by a single word like "yeah" or "hello". Streaming mode does not exhibit this — it stays at blank tokens. Likely cause: the TDT decoder's language-model prior dominates when the acoustic signal is weak (a known RNN-T / TDT failure mode), and the start-of-recording click + room tone in the first ~0.5 s maps to a high-frequency English word ("Recording" is plausible). **Possible fixes (not yet attempted):** (a) RMS-energy VAD gate that skips transcription when the buffer never crosses a threshold; (b) drop the first ~200 ms of buffer before handing to TDT to skip the start-click. Neither is trivial — VAD needs threshold tuning across mic types (built-in vs AirPods vs Continuity), and the leading-trim doesn't help mid-utterance silence. Defer until enough user reports surface to justify the tuning effort.
+- **TDT hallucinates phantom words on silence.** (Addressed 2026-11-20 by the silence gate; see the revival section at the top.) In Parakeet TDT v3 mode, recording near-silence produces a phantom transcript that always starts with "Recording" and is sometimes followed by a single word like "yeah" or "hello". Streaming mode does not exhibit this — it stays at blank tokens. Likely cause: the TDT decoder's language-model prior dominates when the acoustic signal is weak (a known RNN-T / TDT failure mode), and the start-of-recording click + room tone in the first ~0.5 s maps to a high-frequency English word ("Recording" is plausible). **Possible fixes (not yet attempted):** (a) RMS-energy VAD gate that skips transcription when the buffer never crosses a threshold; (b) drop the first ~200 ms of buffer before handing to TDT to skip the start-click. Neither is trivial — VAD needs threshold tuning across mic types (built-in vs AirPods vs Continuity), and the leading-trim doesn't help mid-utterance silence. Defer until enough user reports surface to justify the tuning effort.
 - **Live Activity multi-banner stacking — watch-list.** During Sprint 4, recording back-to-back occasionally left an orphaned Live Activity banner from the previous session, leaving two banners visible. Fixed in [ShhhcribbleActivityManager.swift](ShhhcribbleiOS/Services/ShhhcribbleActivityManager.swift) by (a) reaping any pre-existing activities at `start()` time and on app foreground via `reapOrphanedActivities()`, and (b) inserting a 3 s delay before `Activity.end(...)` so the dismissal animation completes before a new activity starts. User confirmed banners now dismiss cleanly. **If it recurs:** likely either `reapOrphanedActivities` isn't iterating every `Activity<ShhhcribbleActivityAttributes>.activities` instance (e.g. activities started in a previous app session that were never observed by this process), or the `end()` / `start()` race is back (rapid double-trigger from Siri or a stuck Control Center widget). Investigate by logging `Activity.activities.count` at every start/end, and by adding a fingerprint per activity so pre-existing ones can be distinguished from in-flight ones.
 
 ---

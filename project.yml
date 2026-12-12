@@ -1,8 +1,8 @@
 name: ShhhcribbleiOS
 options:
-  bundleIdPrefix: com.hendrivanniekerk
+  bundleIdPrefix: com.shhhcribble
   deploymentTarget:
-    iOS: "18.0"
+    iOS: "26.0"
   createIntermediateGroups: true
 
 schemes:
@@ -16,6 +16,8 @@ schemes:
       config: Debug
     test:
       config: Debug
+      targets:
+        - ShhhcribbleiOSTests
     profile:
       config: Release
     analyze:
@@ -26,7 +28,13 @@ schemes:
 packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio.git
-    branch: main
+    # Exact pin. The Mac app must use the same version (see ECOSYSTEM.md).
+    exactVersion: 0.18.3
+  # The library, text pipeline and sync shared with the Mac app. A local
+  # path: this repo builds only with the Mac repo checked out beside it
+  # (brands/shhhcribble/projects/mac-app).
+  ShhhcribbleCore:
+    path: ../mac-app/Core
 
 targets:
   ShhhcribbleShared:
@@ -36,9 +44,9 @@ targets:
       - path: ShhhcribbleShared
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.hendrivanniekerk.shhhcribble.shared
+        PRODUCT_BUNDLE_IDENTIFIER: com.shhhcribble.ios.shared
         SWIFT_VERSION: "5.9"
-        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: L9T3PX7HVH
         GENERATE_INFOPLIST_FILE: YES
@@ -63,33 +71,60 @@ targets:
         CFBundleShortVersionString: "1.0.0"
         CFBundleVersion: "1"
         CFBundleURLTypes:
-          - CFBundleURLName: com.hendrivanniekerk.shhhcribble
+          - CFBundleURLName: com.shhhcribble.ios
             CFBundleURLSchemes:
               - shhhcribble
         LSRequiresIPhoneOS: true
+        # Audio files can be opened in the app from Files or a share sheet.
+        LSSupportsOpeningDocumentsInPlace: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Audio
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.audio
         NSMicrophoneUsageDescription: "Shhhcribble records audio to transcribe your speech. Recording only happens when you trigger it."
+        NSCalendarsWriteOnlyAccessUsageDescription: "Shhhcribble adds a meeting you spoke to your calendar, only when you tap Add to Calendar. It never reads your calendar."
         NSSupportsLiveActivities: true
         UIBackgroundModes:
           - audio
+          # CKSyncEngine hears of changes from the Mac through silent pushes.
+          - remote-notification
+        # The build carries the iCloud entitlement (see entitlements below).
+        # SyncService refuses to touch CloudKit without it.
+        ShhhCloudKitEnabled: true
         UILaunchScreen: {}
         UIRequiredDeviceCapabilities:
-          - armv7
           - microphone
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
     entitlements:
       path: ShhhcribbleiOS/ShhhcribbleiOS.entitlements
-      properties: {}
-      # NOTE: App Group `group.com.shhhcribble` was temporarily removed so
-      # the project can sign with a free Personal Team for device testing.
-      # Restore before adding the keyboard extension in Sprint 5 — the
-      # keyboard extension and main app share state via this group.
+      properties:
+        com.apple.security.application-groups:
+          - group.com.shhhcribble
+        # iCloud sync, the same private container as the Mac app. Keep in step
+        # with ShhhCloudKitEnabled in the Info.plist above.
+        com.apple.developer.icloud-container-identifiers:
+          - iCloud.com.shhhcribble.library
+        com.apple.developer.icloud-services:
+          - CloudKit
+        aps-environment: development
+        # Reminders may break through a Focus, as Apple Reminders does.
+        com.apple.developer.usernotifications.time-sensitive: true
+        # The recorder mailbox address and token, shared with the Mac through
+        # iCloud Keychain (the core's MailboxCredentials.accessGroup).
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)com.shhhcribble.shared
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.hendrivanniekerk.shhhcribble
+        PRODUCT_BUNDLE_IDENTIFIER: com.shhhcribble.ios
+        # The one blue of the Mac, the iPhone and the widget (Hendri,
+        # 2026-11-24): #0064EB light, #3D8BFF dark.
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.9"
-        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: L9T3PX7HVH
         ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -99,6 +134,8 @@ targets:
         embed: true
       - package: FluidAudio
         product: FluidAudio
+      - package: ShhhcribbleCore
+        product: ShhhcribbleCore
       - target: ShhhcribbleWidget
         embed: true
 
@@ -119,6 +156,8 @@ targets:
       - path: ShhhcribbleiOS/App/Intents/StartRecordingIntent.swift
       - path: ShhhcribbleiOS/App/Intents/StopRecordingIntent.swift
       - path: ShhhcribbleiOS/App/Intents/CancelRecordingIntent.swift
+      # Where the library is and how a due time reads: one copy of the rule.
+      - path: ShhhcribbleiOS/Services/LibraryLocation.swift
     info:
       path: ShhhcribbleWidget/Info.plist
       properties:
@@ -129,13 +168,16 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
       path: ShhhcribbleWidget/ShhhcribbleWidget.entitlements
-      properties: {}
+      properties:
+        com.apple.security.application-groups:
+          - group.com.shhhcribble
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.hendrivanniekerk.shhhcribble.widget
+        PRODUCT_BUNDLE_IDENTIFIER: com.shhhcribble.ios.widget
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.9"
-        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: L9T3PX7HVH
         ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -144,3 +186,24 @@ targets:
     dependencies:
       - target: ShhhcribbleShared
         embed: false
+      # The home-screen widgets read tasks and the latest note through the
+      # core's LibraryReader. One product for now, so the widget links all of
+      # it; the Mac track plans a smaller module for extensions.
+      - package: ShhhcribbleCore
+        product: ShhhcribbleCore
+
+  ShhhcribbleiOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ShhhcribbleiOSTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shhhcribble.ios.tests
+        SWIFT_VERSION: "5.9"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: L9T3PX7HVH
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: ShhhcribbleiOS

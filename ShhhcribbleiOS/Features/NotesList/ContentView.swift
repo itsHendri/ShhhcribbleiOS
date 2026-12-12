@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Tracks which note (if any) is currently presented in NoteDetailView. Used
 /// by the floating action area to surface a "Continue recording" mini button
@@ -10,25 +11,38 @@ final class NoteFocus: ObservableObject {
     private init() {}
 }
 
+/// Which tab is showing. Shared so an alert tap can open Tasks.
+@MainActor
+final class AppRouter: ObservableObject {
+    static let shared = AppRouter()
+    @Published var tab: ContentView.BottomTab = .notes
+    /// Recently Deleted, shown over the current tab.
+    @Published var showingBin = false
+    private init() {}
+}
+
 struct ContentView: View {
-    enum BottomTab { case notes, settings }
+    enum BottomTab { case notes, tasks, settings }
 
     @StateObject private var status = TranscriptionStatus.shared
     @StateObject private var noteFocus = NoteFocus.shared
-    @State private var tab: BottomTab = .notes
+    @ObservedObject private var router = AppRouter.shared
+    private var tab: BottomTab { router.tab }
+    @State private var keyboardUp = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Group {
                 switch tab {
                 case .notes:    NotesListView()
+                case .tasks:    TasksView()
                 case .settings: SettingsView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 0) {
-                TabPill(tab: $tab)
+                TabPill(tab: $router.tab)
                 Spacer()
                 if !status.isRecording {
                     HStack(spacing: 10) {
@@ -51,10 +65,25 @@ struct ContentView: View {
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 8)
+            // Out of the way while typing, instead of riding up over the
+            // field (the Tasks "New task" field) on top of the keyboard.
+            .opacity(keyboardUp ? 0 : 1)
+            .allowsHitTesting(!keyboardUp)
+            .accessibilityHidden(keyboardUp)
             .zIndex(2) // keep the tab bar + play button above any underlying scroll views
 
             ToastOverlay()
                 .zIndex(3)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardUp = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardUp = false
+        }
+        .sheet(isPresented: $router.showingBin) {
+            RecentlyDeletedView()
+                .overlay { ToastOverlay() }
         }
     }
 }
@@ -66,6 +95,7 @@ private struct TabPill: View {
     var body: some View {
         HStack(spacing: 0) {
             item(.notes, label: "Notes", icon: "note.text")
+            item(.tasks, label: "Tasks", icon: "checklist")
             item(.settings, label: "Settings", icon: "gearshape")
         }
         .padding(6)
@@ -86,8 +116,8 @@ private struct TabPill: View {
                 Text(label)
                     .font(.system(size: 11, weight: .medium))
             }
-            .foregroundStyle(selected ? Color(red: 0.25, green: 0.55, blue: 1.0) : .primary)
-            .frame(width: 78, height: 52)
+            .foregroundStyle(selected ? Color.accentColor : .primary)
+            .frame(width: 70, height: 52)
             .background {
                 if selected {
                     Capsule()
@@ -126,15 +156,15 @@ private struct ContinueRecordingButton: View {
         Button(action: start) {
             Image(systemName: "mic.fill")
                 .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(Color(red: 0.25, green: 0.55, blue: 1.0))
+                .foregroundStyle(Color.accentColor)
                 .frame(width: 44, height: 44)
                 .background(
-                    Circle().fill(Color(red: 0.25, green: 0.55, blue: 1.0)
+                    Circle().fill(Color.accentColor
                                   .opacity(isEnabled ? 0.18 : 0.10))
                 )
                 .overlay(
                     Circle().strokeBorder(
-                        Color(red: 0.25, green: 0.55, blue: 1.0).opacity(0.35),
+                        Color.accentColor.opacity(0.35),
                         lineWidth: 0.75
                     )
                 )
@@ -169,8 +199,8 @@ private struct StartRecordingButton: View {
                 .frame(width: 56, height: 56)
                 .background(
                     Circle().fill(isEnabled
-                                  ? Color(red: 0.25, green: 0.55, blue: 1.0)
-                                  : Color(red: 0.25, green: 0.55, blue: 1.0).opacity(0.4))
+                                  ? Color.accentFill
+                                  : Color.accentFill.opacity(0.4))
                 )
                 .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
         }
@@ -185,13 +215,13 @@ private struct StartRecordingButton: View {
         if let progress = downloadProgress {
             ZStack {
                 Circle()
-                    .stroke(Color(red: 0.25, green: 0.55, blue: 1.0).opacity(0.18),
+                    .stroke(Color.accentColor.opacity(0.18),
                             lineWidth: 3)
                 Circle()
                     // Floor at a tiny sliver so the ring is visible the
                     // instant the download begins, even at fraction ≈ 0.
                     .trim(from: 0, to: max(0.015, progress))
-                    .stroke(Color(red: 0.25, green: 0.55, blue: 1.0),
+                    .stroke(Color.accentColor,
                             style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .animation(.easeOut(duration: 0.25), value: progress)
@@ -231,7 +261,13 @@ final class ToastManager: ObservableObject {
         let id = UUID()
         let message: String
         let systemImage: String
+        /// An optional button on the toast, such as Undo.
+        var actionLabel: String? = nil
+
+        static func == (a: Toast, b: Toast) -> Bool { a.id == b.id }
     }
+
+    private var action: (() -> Void)?
 
     @Published private(set) var current: Toast?
 
@@ -239,10 +275,24 @@ final class ToastManager: ObservableObject {
 
     private init() {}
 
-    func show(_ message: String, systemImage: String = "checkmark.circle.fill",
-              duration: TimeInterval = 1.8) {
+    /// Runs the current toast's button and puts the toast away.
+    func runAction() {
+        let run = action
+        action = nil
         dismissTask?.cancel()
-        let toast = Toast(message: message, systemImage: systemImage)
+        withAnimation(.easeIn(duration: 0.2)) { current = nil }
+        run?()
+    }
+
+    /// With `actionLabel` the toast carries a button and stays long enough
+    /// to reach it.
+    func show(_ message: String, systemImage: String = "checkmark.circle.fill",
+              duration: TimeInterval = 1.8,
+              actionLabel: String? = nil, action: (() -> Void)? = nil) {
+        dismissTask?.cancel()
+        self.action = action
+        let duration = actionLabel == nil ? duration : max(duration, 6)
+        let toast = Toast(message: message, systemImage: systemImage, actionLabel: actionLabel)
         withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
             current = toast
         }
@@ -263,28 +313,82 @@ struct ToastOverlay: View {
     @ObservedObject private var manager = ToastManager.shared
 
     var body: some View {
-        VStack {
+        ZStack {
             if let toast = manager.current {
-                HStack(spacing: 10) {
-                    Image(systemName: toast.systemImage)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color(red: 0.25, green: 0.55, blue: 1.0))
-                    Text(toast.message)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.primary)
+                if let label = toast.actionLabel {
+                    UndoLine(message: toast.message, label: label) { manager.runAction() }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .id(toast.id)
+                } else {
+                    // At the bottom, where the Undo line sits, so it never
+                    // covers a screen's title (as on the Mac).
+                    confirmation(toast)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .id(toast.id)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(Capsule().fill(.regularMaterial))
-                .overlay(Capsule().strokeBorder(.white.opacity(0.06), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
-                .padding(.top, 12)
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .id(toast.id)
             }
-            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .allowsHitTesting(false)
+        // Not pushed up by the keyboard either.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        // Only a toast with a button takes touches.
+        .allowsHitTesting(manager.current?.actionLabel != nil)
+    }
+
+    private func confirmation(_ toast: ToastManager.Toast) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: toast.systemImage)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+            Text(toast.message)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Capsule().fill(.regularMaterial))
+        .overlay(Capsule().strokeBorder(.white.opacity(0.06), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
+        .padding(.bottom, 84)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}
+
+/// The dark line at the bottom that follows a delete or a spoken task:
+/// "Moved to Recently Deleted · Undo", above the tab bar (Hendri's pick,
+/// 2026-11-24, the same on the Mac). Inverted colours, so it reads as dark
+/// in light mode and light in dark mode; Undo is bold and underlined, never
+/// told apart by colour alone.
+private struct UndoLine: View {
+    let message: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(message)
+                .font(.system(size: 15, weight: .medium))
+                .lineLimit(2)
+            Button(action: action) {
+                Text(label)
+                    .font(.system(size: 15, weight: .bold))
+                    .underline()
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .foregroundStyle(Color(.systemBackground))
+        .padding(.leading, 18)
+        .padding(.trailing, 8)
+        .background(Capsule().fill(Color(.label)))
+        .shadow(color: .black.opacity(0.22), radius: 12, y: 4)
+        .padding(.horizontal, 16)
+        // Clears the tab pill and the play button.
+        .padding(.bottom, 84)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .accessibilityElement(children: .contain)
+        .onAppear {
+            AccessibilityNotification.Announcement("\(message). \(label) is available.").post()
+        }
     }
 }

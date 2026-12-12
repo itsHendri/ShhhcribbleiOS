@@ -4,11 +4,11 @@ import SwiftUI
 import WidgetKit
 
 struct RecordControlWidget: ControlWidget {
-    static let kind = "com.hendrivanniekerk.shhhcribble.record"
+    static let kind = "com.shhhcribble.ios.record"
 
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind) {
-            ControlWidgetButton(action: StartRecordingIntent()) {
+            ControlWidgetButton(action: StartFromControlIntent()) {
                 Label("Record", systemImage: "waveform")
             }
         }

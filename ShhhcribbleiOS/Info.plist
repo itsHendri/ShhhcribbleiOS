@@ -6,6 +6,21 @@
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
 	<string>Shhhcribble</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Audio</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.audio</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -22,7 +37,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.hendrivanniekerk.shhhcribble</string>
+			<string>com.shhhcribble.ios</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>shhhcribble</string>
@@ -33,19 +48,25 @@
 	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+	<string>Shhhcribble adds a meeting you spoke to your calendar, only when you tap Add to Calendar. It never reads your calendar.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Shhhcribble records audio to transcribe your speech. Recording only happens when you trigger it.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>ShhhCloudKitEnabled</key>
+	<true/>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>remote-notification</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiredDeviceCapabilities</key>
 	<array>
-		<string>armv7</string>
 		<string>microphone</string>
 	</array>
 	<key>UISupportedInterfaceOrientations</key>

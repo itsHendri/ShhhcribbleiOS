@@ -1,24 +1,39 @@
-import SwiftData
 import SwiftUI
+import UIKit
 
 struct NoteDetailView: View {
-    @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var library = Library.shared
 
-    @Bindable var note: Note
-    @State private var showDeleteConfirm = false
+    let noteID: UUID
+
+    /// The note as the library holds it right now. Edits write straight
+    /// through, so text appended by a recording while this screen is open
+    /// shows up here and is never overwritten by a stale copy.
+    private var note: LibraryNote {
+        library.note(id: noteID)
+            ?? LibraryNote(id: noteID, transcript: "", duration: 0, trigger: .manual)
+    }
+
+    private func field<T>(_ keyPath: WritableKeyPath<LibraryNote, T>) -> Binding<T> {
+        Binding(
+            get: { note[keyPath: keyPath] },
+            set: { newValue in
+                guard var current = library.note(id: noteID) else { return }
+                current[keyPath: keyPath] = newValue
+                library.update(current)
+            }
+        )
+    }
     @State private var isEditing: Bool = true
-
-    // All notes (sorted by recency) — used to source the tag autocomplete
-    // suggestion list. SwiftData @Query auto-updates as notes change.
-    @Query(sort: \Note.createdAt, order: .reverse) private var allNotes: [Note]
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                TextField("Title", text: $note.title, axis: .vertical)
+                Text(note.title)
                     .font(.system(size: 24, weight: .bold))
                     .lineLimit(1...3)
+                    .accessibilityAddTraits(.isHeader)
 
                 HStack(spacing: 12) {
                     Label(formattedTimestamp, systemImage: "calendar")
@@ -28,17 +43,16 @@ struct NoteDetailView: View {
                 .foregroundStyle(.secondary)
 
                 TagEditor(
-                    tags: Binding(
-                        get: { note.tags },
-                        set: { note.tags = $0 }
-                    ),
-                    suggestions: distinctTagsAcrossAllNotes
+                    tags: field(\.tags),
+                    suggestions: library.allTags
                 )
+
+                SummaryBlock(note: note)
 
                 Divider()
 
                 if isEditing {
-                    TextEditor(text: $note.transcript)
+                    TextEditor(text: field(\.transcript))
                         .font(.body)
                         .frame(minHeight: 240)
                         .scrollContentBackground(.hidden)
@@ -59,14 +73,28 @@ struct NoteDetailView: View {
         .navigationTitle("Note")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            // Copy lives here, not on the list's rows (Hendri, 2026-11-24).
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    UIPasteboard.general.string = note.transcript
+                    ToastManager.shared.show("Copied to clipboard", systemImage: "doc.on.doc.fill")
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .accessibilityLabel("Copy")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 ShareLink(item: note.transcript) {
                     Image(systemName: "square.and.arrow.up")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
+                // No question first: the note goes to Recently Deleted with
+                // an Undo line, as everywhere else (Hendri, 2026-11-24).
                 Button(role: .destructive) {
-                    showDeleteConfirm = true
+                    library.delete(id: noteID)
+                    NotesListView.offerUndo(count: 1)
+                    dismiss()
                 } label: {
                     Image(systemName: "trash")
                 }
@@ -80,20 +108,7 @@ struct NoteDetailView: View {
             NoteFocus.shared.activeNoteId = note.id
         }
         .onDisappear {
-            try? context.save()
             NoteFocus.shared.activeNoteId = nil
-        }
-        .confirmationDialog(
-            "Delete this note?",
-            isPresented: $showDeleteConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("Delete", role: .destructive) {
-                context.delete(note)
-                try? context.save()
-                dismiss()
-            }
-            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -116,18 +131,6 @@ struct NoteDetailView: View {
             markdown: note.transcript,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         )) ?? AttributedString(note.transcript)
-    }
-
-    private var distinctTagsAcrossAllNotes: [String] {
-        var seen = Set<String>()
-        var out: [String] = []
-        for n in allNotes {
-            for tag in n.tags where !seen.contains(tag) {
-                seen.insert(tag)
-                out.append(tag)
-            }
-        }
-        return out.sorted()
     }
 }
 
@@ -286,6 +289,96 @@ private struct FlowLayout: Layout {
             subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
             x += size.width + spacing
             lineHeight = max(lineHeight, size.height)
+        }
+    }
+}
+
+/// The note's summary, or the button that makes one. Summaries are made on
+/// the phone by Apple's on-device model, and only when asked for.
+private struct SummaryBlock: View {
+    let note: LibraryNote
+    @ObservedObject private var summaries = Summaries.shared
+    @ObservedObject private var tasks = TaskList.shared
+
+    private var working: Bool { summaries.working.contains(note.id) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let summary = note.summary, !summary.isEmpty {
+                Label("Summary", systemImage: "text.badge.star")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(summary)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                if !note.actionItems.isEmpty {
+                    Label("To do", systemImage: "checklist")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 2)
+                    ForEach(note.actionItems, id: \.self) { item in
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.text).font(.callout)
+                                if !item.quote.isEmpty {
+                                    Text("\u{201C}" + item.quote + "\u{201D}")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            // Linked to this note, so a second tap (here or
+                            // on the Mac) never makes a second task.
+                            if tasks.isInTasks(noteID: note.id, item: item.text) {
+                                Label("In Tasks", systemImage: "checkmark.circle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(minHeight: 44)
+                            } else {
+                                Button {
+                                    tasks.addFromSummary(noteID: note.id, item: item.text)
+                                    ToastManager.shared.show("Added to Tasks", systemImage: "checklist")
+                                } label: {
+                                    Image(systemName: "plus.circle")
+                                        .font(.system(size: 20))
+                                        .frame(width: 44, height: 44)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Color.accentColor)
+                                .accessibilityLabel("Add to Tasks: \(item.text)")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if working {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Summarising on this iPhone…").font(.footnote).foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44)
+            } else if summaries.available {
+                Button {
+                    Task { await summaries.generate(for: note.id) }
+                } label: {
+                    Label(note.summary == nil ? "Summarise" : "Summarise again", systemImage: "sparkles")
+                        .font(.footnote.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .disabled(note.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if summaries.failed.contains(note.id) {
+                    Label("No summary came back. Try again.", systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } else if note.summary == nil {
+                Label("Summaries need Apple Intelligence turned on in Settings.", systemImage: "sparkles.slash")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

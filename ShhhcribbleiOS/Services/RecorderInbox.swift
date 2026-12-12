@@ -16,29 +16,19 @@ import ShhhcribbleCore
 final class RecorderInbox: ObservableObject {
     static let shared = RecorderInbox()
 
-    static let urlKey = "recorderMailboxURL"
     static let keepAudioKey = "recorderKeepAudio"
     static let minimumGap: TimeInterval = 60
 
     @Published private(set) var lastChecked: Date?
     @Published private(set) var lastMessage: String?
     @Published private(set) var checking = false
-    /// Bumped when the token changes, so Settings redraws.
-    @Published private(set) var tokenVersion = 0
+    /// The mailbox address and token, shared with the Mac through iCloud
+    /// Keychain (the core's `MailboxCredentials`). Read again whenever the
+    /// app comes to the front, since iCloud may have brought them meanwhile.
+    @Published private(set) var credentials: (url: URL, token: String)?
 
-    private init() {}
-
-    var mailboxAddress: String {
-        get { UserDefaults.standard.string(forKey: Self.urlKey) ?? "" }
-        set {
-            UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.urlKey)
-            objectWillChange.send()
-        }
-    }
-
-    var mailboxURL: URL? {
-        guard let url = URL(string: mailboxAddress), url.scheme == "https", url.host != nil else { return nil }
-        return url
+    private init() {
+        credentials = MailboxCredentials.load()
     }
 
     var keepAudio: Bool {
@@ -46,17 +36,54 @@ final class RecorderInbox: ObservableObject {
         set { UserDefaults.standard.set(newValue, forKey: Self.keepAudioKey); objectWillChange.send() }
     }
 
-    var hasToken: Bool { RecorderToken.value != nil }
-    var isConfigured: Bool { mailboxURL != nil && hasToken }
+    var isConfigured: Bool { credentials != nil }
+    var mailboxHost: String? { credentials?.url.host }
 
-    func saveToken(_ token: String) {
-        RecorderToken.value = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        tokenVersion += 1
+    func refreshCredentials() {
+        let now = MailboxCredentials.load()
+        if now?.url != credentials?.url || now?.token != credentials?.token { credentials = now }
     }
 
-    func forgetToken() {
-        RecorderToken.value = nil
-        tokenVersion += 1
+    /// Set up by hand on this iPhone. Saved to iCloud Keychain, so it reaches
+    /// the Mac too. Returns what went wrong, in words, or nil.
+    func saveByHand(address: String, token: String) -> String? {
+        let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: text), url.scheme?.lowercased() == "https", url.host != nil else {
+            return "Enter the mailbox address, starting with https://"
+        }
+        guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "Enter the receiver token."
+        }
+        do {
+            try MailboxCredentials.save(url: url, token: token)
+        } catch {
+            return error.localizedDescription
+        }
+        refreshCredentials()
+        Task { await check() }
+        return nil
+    }
+
+    /// Forgets the mailbox on every device the shared item reached.
+    func forget() {
+        MailboxCredentials.remove()
+        credentials = nil
+        lastMessage = nil
+        lastChecked = nil
+    }
+
+    /// Before iCloud Keychain the phone kept the address in UserDefaults and
+    /// the token in its own Keychain item. Move a usable pair over once, then
+    /// drop the old copies either way.
+    private func retireOldStorage() {
+        let oldURL = UserDefaults.standard.string(forKey: "recorderMailboxURL")
+        let oldToken = LegacyRecorderToken.value
+        if oldURL != nil || oldToken != nil {
+            MailboxCredentials.migrate(legacyURL: oldURL, legacyToken: oldToken)
+            UserDefaults.standard.removeObject(forKey: "recorderMailboxURL")
+            LegacyRecorderToken.remove()
+            refreshCredentials()
+        }
     }
 
     /// Recordings' audio, on this iPhone only (never synced), next to the
@@ -67,7 +94,7 @@ final class RecorderInbox: ObservableObject {
     }
 
     private func makeReceiver() -> RecorderReceiver? {
-        guard let url = mailboxURL, let token = RecorderToken.value else { return nil }
+        guard let (url, token) = credentials else { return nil }
         return RecorderReceiver(
             store: SharedLibrary.store,
             mailbox: MailboxClient(baseURL: url, token: token),
@@ -81,12 +108,14 @@ final class RecorderInbox: ObservableObject {
 
     /// At launch: let go of audio past its 30 days, then look.
     func start() {
+        retireOldStorage()
         makeReceiver()?.purgeExpiredAudio()
         Task { await check() }
     }
 
     /// When the app comes to the front.
     func appBecameActive() {
+        refreshCredentials()
         if let last = lastChecked, Date().timeIntervalSince(last) < Self.minimumGap { return }
         Task { await check() }
     }
@@ -126,8 +155,8 @@ final class RecorderInbox: ObservableObject {
 
     /// For the Test Connection button.
     func testConnection() async -> String {
-        guard let url = mailboxURL else { return "Enter the mailbox address, starting with https://" }
-        guard let token = RecorderToken.value else { return "Enter the receiver token." }
+        refreshCredentials()
+        guard let (url, token) = credentials else { return "No mailbox set up yet." }
         do {
             try await MailboxClient(baseURL: url, token: token).health()
             return "Connected."
@@ -137,41 +166,27 @@ final class RecorderInbox: ObservableObject {
     }
 }
 
-/// The one secret the app holds: the token for the user's own mailbox. In
-/// the Keychain, on this iPhone only, never in UserDefaults, a file or a log.
-enum RecorderToken {
-    private static let service = "com.shhhcribble.ios.mailbox"
-    private static let account = "receiver-token"
+/// The token's old home on this iPhone, read once to move it to iCloud
+/// Keychain, then removed.
+private enum LegacyRecorderToken {
+    private static var query: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.shhhcribble.ios.mailbox",
+            kSecAttrAccount as String: "receiver-token",
+        ]
+    }
 
     static var value: String? {
-        get {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-                kSecReturnData as String: true,
-                kSecMatchLimit as String: kSecMatchLimitOne,
-            ]
-            var item: CFTypeRef?
-            guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-                  let data = item as? Data, let text = String(data: data, encoding: .utf8),
-                  !text.isEmpty else { return nil }
-            return text
-        }
-        set {
-            let base: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-            ]
-            SecItemDelete(base as CFDictionary)
-            guard let newValue, !newValue.isEmpty else { return }
-            var add = base
-            add[kSecValueData as String] = Data(newValue.utf8)
-            // Readable after the first unlock, so a look right after a
-            // restart works; never moved to another device by a backup.
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            SecItemAdd(add as CFDictionary, nil)
-        }
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data, let text = String(data: data, encoding: .utf8),
+              !text.isEmpty else { return nil }
+        return text
     }
+
+    static func remove() { SecItemDelete(query as CFDictionary) }
 }

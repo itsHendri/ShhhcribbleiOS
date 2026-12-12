@@ -395,89 +395,123 @@ private struct SyncSection: View {
 /// shown again.
 private struct RecorderSection: View {
     @ObservedObject private var inbox = RecorderInbox.shared
-    @State private var address = RecorderInbox.shared.mailboxAddress
-    @State private var token = ""
     @State private var testResult: String?
     @State private var testing = false
-    @FocusState private var tokenFocused: Bool
+    @State private var confirmForget = false
 
     var body: some View {
         Section {
+            if inbox.isConfigured {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Mailbox connected")
+                        if let host = inbox.mailboxHost {
+                            Text(host).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill")
+                }
+                .frame(minHeight: 44)
+            } else {
+                Label("Set up the pocket recorder on your Mac. The mailbox comes to this iPhone through iCloud Keychain.",
+                      systemImage: "laptopcomputer.and.iphone")
+                    .font(.subheadline)
+                    .padding(.vertical, 4)
+                ManualMailboxSetup()
+            }
+
+            Toggle("Keep recordings on this iPhone for 30 days", isOn: Binding(
+                get: { inbox.keepAudio }, set: { inbox.keepAudio = $0 }))
+
+            if inbox.isConfigured {
+                Button {
+                    testing = true
+                    Task {
+                        testResult = await inbox.testConnection()
+                        testing = false
+                    }
+                } label: {
+                    HStack {
+                        Text("Test Connection")
+                        if testing { Spacer(); ProgressView() }
+                    }
+                }
+                .disabled(testing)
+                .frame(minHeight: 44)
+                if let testResult {
+                    Text(testResult).font(.footnote).foregroundStyle(.secondary)
+                }
+
+                Button {
+                    Task { await inbox.check(fromButton: true) }
+                } label: {
+                    HStack {
+                        Text("Check Now")
+                        if inbox.checking { Spacer(); ProgressView() }
+                    }
+                }
+                .disabled(inbox.checking)
+                .frame(minHeight: 44)
+                if let message = inbox.lastMessage, let when = inbox.lastChecked {
+                    Text("\(when.formatted(date: .omitted, time: .shortened)): \(message)")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
+                Button("Forget Mailbox", role: .destructive) { confirmForget = true }
+                    .frame(minHeight: 44)
+                    .confirmationDialog("Forget the mailbox on all your devices?",
+                                        isPresented: $confirmForget, titleVisibility: .visible) {
+                        Button("Forget Mailbox", role: .destructive) {
+                            inbox.forget()
+                            testResult = nil
+                        }
+                    } message: {
+                        Text("The address and token are removed from iCloud Keychain, so your Mac stops receiving too. Notes already made stay.")
+                    }
+            }
+        } header: {
+            Text("Pocket recorder")
+        } footer: {
+            Text("Recordings from your pocket recorder become notes here when you open Shhhcribble. Audio never syncs.")
+        }
+        .onAppear { inbox.refreshCredentials() }
+    }
+}
+
+/// For an iPhone with no Mac, or before the Mac has shared the mailbox.
+/// Saved to iCloud Keychain, so it reaches the Mac too.
+private struct ManualMailboxSetup: View {
+    @ObservedObject private var inbox = RecorderInbox.shared
+    @State private var open = false
+    @State private var address = ""
+    @State private var token = ""
+    @State private var problem: String?
+
+    var body: some View {
+        DisclosureGroup("Set Up by Hand", isExpanded: $open) {
             TextField("Mailbox address", text: $address, prompt: Text("https://…"))
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .textContentType(.URL)
                 .frame(minHeight: 44)
-                .onSubmit { inbox.mailboxAddress = address }
-                .onChange(of: address) { _, new in inbox.mailboxAddress = new }
-
-            if inbox.hasToken {
-                HStack {
-                    Label("Receiver token saved", systemImage: "key.fill")
-                    Spacer()
-                    Button("Remove", role: .destructive) { inbox.forgetToken() }
-                        .frame(minHeight: 44)
-                }
-                .id(inbox.tokenVersion)
-            } else {
-                HStack {
-                    SecureField("Receiver token", text: $token)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($tokenFocused)
-                        .frame(minHeight: 44)
-                    Button("Save") {
-                        inbox.saveToken(token)
-                        token = ""
-                        tokenFocused = false
-                    }
-                    .disabled(token.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .frame(minHeight: 44)
-                }
-                .id(inbox.tokenVersion)
+            SecureField("Receiver token", text: $token)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .frame(minHeight: 44)
+            Button("Save") {
+                problem = inbox.saveByHand(address: address, token: token)
+                if problem == nil { address = ""; token = "" }
             }
-
-            Toggle("Keep recordings on this iPhone for 30 days", isOn: Binding(
-                get: { inbox.keepAudio }, set: { inbox.keepAudio = $0 }))
-
-            Button {
-                testing = true
-                Task {
-                    testResult = await inbox.testConnection()
-                    testing = false
-                }
-            } label: {
-                HStack {
-                    Text("Test Connection")
-                    if testing { Spacer(); ProgressView() }
-                }
-            }
-            .disabled(testing)
+            .disabled(address.isEmpty || token.isEmpty)
             .frame(minHeight: 44)
-            if let testResult {
-                Text(testResult).font(.footnote).foregroundStyle(.secondary)
-            }
-
-            Button {
-                Task { await inbox.check(fromButton: true) }
-            } label: {
-                HStack {
-                    Text("Check Now")
-                    if inbox.checking { Spacer(); ProgressView() }
-                }
-            }
-            .disabled(!inbox.isConfigured || inbox.checking)
-            .frame(minHeight: 44)
-            if let message = inbox.lastMessage, let when = inbox.lastChecked {
-                Text("\(when.formatted(date: .omitted, time: .shortened)): \(message)")
+            if let problem {
+                Label(problem, systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-        } header: {
-            Text("Pocket recorder")
-        } footer: {
-            Text("Recordings from your pocket recorder become notes here when you open Shhhcribble. The token is kept in this iPhone's Keychain. Audio never syncs.")
         }
+        .frame(minHeight: 44)
     }
 }
 

@@ -112,6 +112,10 @@ targets:
         aps-environment: development
         # Reminders may break through a Focus, as Apple Reminders does.
         com.apple.developer.usernotifications.time-sensitive: true
+        # The recorder mailbox address and token, shared with the Mac through
+        # iCloud Keychain (the core's MailboxCredentials.accessGroup).
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)com.shhhcribble.shared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.shhhcribble.ios
